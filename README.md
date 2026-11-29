@@ -8,9 +8,12 @@ dispatched on its own goroutine, and finished — and only an event's
 **eventdispatch spec v0.3: base** (core, queue, cs). Module versions
 v0.3.x implement spec 0.3.
 
-```bash
-go get github.com/cyan-at/go-eventdispatch
-```
+## Install
+
+1. **Package:** [`github.com/cyan-at/go-eventdispatch` on pkg.go.dev](https://pkg.go.dev/github.com/cyan-at/go-eventdispatch) (Go 1.22+).
+2. **Install:** `go get github.com/cyan-at/go-eventdispatch@latest`.
+3. **Use:** `import ed "github.com/cyan-at/go-eventdispatch"`.
+4. **Other languages:** [Python](https://github.com/cyan-at/python-eventdispatch) · [ROS 2](https://github.com/cyan-at/ros2_eventdispatch) · [Kotlin](https://github.com/cyan-at/kotlin-eventdispatch) · [TypeScript](https://github.com/cyan-at/typescript-eventdispatch); all follow the [spec](https://github.com/cyan-at/eventdispatch-spec).
 
 ## Example
 
