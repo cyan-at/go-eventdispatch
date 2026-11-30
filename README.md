@@ -13,7 +13,7 @@ v0.3.x implement spec 0.3.
 1. **Package:** [`github.com/pontlabsai/go-eventdispatch` on pkg.go.dev](https://pkg.go.dev/github.com/pontlabsai/go-eventdispatch) (Go 1.22+).
 2. **Install:** `go get github.com/pontlabsai/go-eventdispatch@latest`.
 3. **Use:** `import ed "github.com/pontlabsai/go-eventdispatch"`.
-4. **Other languages:** [Python](https://github.com/cyan-at/python-eventdispatch) · [ROS 2](https://github.com/cyan-at/ros2_eventdispatch) · [Kotlin](https://github.com/cyan-at/kotlin-eventdispatch) · [TypeScript](https://github.com/cyan-at/typescript-eventdispatch); all follow the [spec](https://github.com/pontlabsai/eventdispatch-spec).
+4. **Other languages:** [Python](https://github.com/pontlabsai/python-eventdispatch) · [ROS 2](https://github.com/pontlabsai/ros2_eventdispatch) · [Kotlin](https://github.com/pontlabsai/kotlin-eventdispatch) · [TypeScript](https://github.com/pontlabsai/typescript-eventdispatch); all follow the [spec](https://github.com/pontlabsai/eventdispatch-spec).
 
 ## Example
 
