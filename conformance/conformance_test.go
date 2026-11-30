@@ -25,7 +25,7 @@ import (
 	"testing"
 	"time"
 
-	ed "github.com/cyan-at/go-eventdispatch"
+	ed "github.com/pontlabsai/go-eventdispatch"
 )
 
 var (

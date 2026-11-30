@@ -1,3 +1,3 @@
-module github.com/cyan-at/go-eventdispatch
+module github.com/pontlabsai/go-eventdispatch
 
 go 1.22
