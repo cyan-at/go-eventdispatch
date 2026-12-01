@@ -28,9 +28,6 @@ type CompositeSemaphore struct {
 	// right side, guarded by rightMu
 	rightMu sync.Mutex
 	rights  map[string]*right
-
-	// CSWaits using this semaphore; guarded by the dispatcher's CS lock
-	users int
 }
 
 type right struct {

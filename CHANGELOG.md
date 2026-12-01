@@ -1,6 +1,28 @@
 # Changelog
 
-## v0.3.0 (unreleased)
+## v0.3.3
+
+Restructured into the trunk of spec 0.3.3, with the reference's type
+names and chain, and adds the sim and recording profiles. **Breaking:**
+the v0.3.0 API (`New`, `Dispatcher` struct, `Registry`, `Env`,
+`WithCS`) is gone.
+
+- Levels: `EventDispatch` → `BlackboardQueueCVED` → `CSBQCVED` →
+  `SimClockCSBQCVED` → `SimClockRecordingDispatch`, and
+  `WallClockRecordingDispatch` (embeds `CSBQCVED`). Each embeds the one
+  above; branch by embedding and `Bind`.
+- Events embed `CommonEvent`, `SimEvent` or `RecordingEventBase`; an
+  `EventType` (constructor and deserialize) is kept on the blackboard
+  under the event's name.
+- The blackboard is the registry and holds `<name>_queue`, `<name>_cv`,
+  `<name>_hb`, `<name>_dispatch`, `volatile` and `recordings`.
+- Hooks: `Dispatch`, `DispatchFinish`, `ReserveEventID` /
+  `ReleaseEventID`, `Idle`, `PriorCb`, `Drain`, `DoDispatch`, `PostCb`,
+  `AfterDrain`, `StepWorld`, `EngineAttached`, `Cancel`.
+- Passes all 58 conformance scenarios of the claimed profiles (spec
+  v0.3.3), including the trunk branches, under `-race` and stress.
+
+## v0.3.0
 
 First release: eventdispatch spec v0.3, base profile (core, queue, cs).
 

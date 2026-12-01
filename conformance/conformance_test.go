@@ -6,8 +6,7 @@
 //	go test ./conformance/ -stress=20 -seed=1 -maxdelay=5ms
 //
 // The spec is a git submodule at ../spec; without it the tests skip.
-// Implemented profiles: base (queue, cs). Scenarios of other profiles
-// are skipped.
+// Implemented profiles: queue, cs, sim, recording.
 package conformance
 
 import (
@@ -35,7 +34,7 @@ var (
 	maxDelay = flag.Duration("maxdelay", 5*time.Millisecond, "largest stress delay")
 )
 
-var implemented = map[string]bool{"queue": true, "cs": true}
+var implemented = map[string]bool{"queue": true, "cs": true, "sim": true, "recording": true}
 
 const (
 	pollEvery    = 10 * time.Millisecond
@@ -82,7 +81,8 @@ func TestMain(m *testing.M) {
 }
 
 // ---------------------------------------------------------------------
-// fixtures (spec conformance/fixtures.md)
+// fixtures (spec conformance/fixtures.md): event types on the blackboard,
+// tracing into the world kept under bb["fx_world"]
 // ---------------------------------------------------------------------
 
 type world struct {
@@ -138,6 +138,8 @@ func (w *world) openAll() {
 	}
 }
 
+func worldOf(bb *ed.Blackboard) *world { return bb.MustGet("fx_world").(*world) }
+
 func items(v []any) []ed.Item {
 	out := make([]ed.Item, 0, len(v))
 	for _, x := range v {
@@ -148,70 +150,257 @@ func items(v []any) []ed.Item {
 	return out
 }
 
+func now(d ed.Dispatcher) float64 { return d.(ed.Clocked).Now() }
+
+// fx is a plain fixture: CommonEvent with its dispatch and finish as funcs.
 type fx struct {
-	w        *world
-	dispatch func(w *world, env *ed.Env, args []any) error
-	finish   func(w *world, env *ed.Env, args []any) error
+	ed.CommonEvent
+	dispatch func(ev *fx, d ed.Dispatcher, args []any) error
+	finish   func(ev *fx, d ed.Dispatcher, args []any) error
 }
 
-func (f *fx) Dispatch(env *ed.Env, args []any) error {
+func (f *fx) w() *world { return worldOf(f.Blackboard) }
+
+func (f *fx) Dispatch(d ed.Dispatcher, args []any) (any, error) {
 	jitter()
 	if f.dispatch == nil {
-		return nil
+		return nil, nil
 	}
-	return f.dispatch(f.w, env, args)
+	return nil, f.dispatch(f, d, args)
 }
 
-func (f *fx) Finish(env *ed.Env, args []any) error {
+func (f *fx) Finish(d ed.Dispatcher, args []any) error {
 	jitter()
 	if f.finish == nil {
 		return nil
 	}
-	return f.finish(f.w, env, args)
+	return f.finish(f, d, args)
 }
 
-func register(d *ed.Dispatcher, w *world) {
-	reg := func(name string,
-		dispatch, finish func(w *world, env *ed.Env, args []any) error) {
-		d.Register(name, func() ed.Event { return &fx{w: w, dispatch: dispatch, finish: finish} })
-	}
-	traceDispatch := func(w *world, env *ed.Env, args []any) error {
-		w.add("dispatch", args[0])
-		return nil
-	}
-	traceFinish := func(w *world, env *ed.Env, args []any) error {
-		w.add("finish", args[0])
-		return nil
-	}
-	reg("FxLog", traceDispatch, traceFinish)
-	reg("FxThen", traceDispatch, func(w *world, env *ed.Env, args []any) error {
-		w.add("finish", args[0])
-		env.Enqueue(items(args[1:])...)
-		return nil
+func fxType(dispatch, finish func(ev *fx, d ed.Dispatcher, args []any) error) *ed.EventType {
+	return ed.NewEventType(func(id int, bb *ed.Blackboard) ed.Event {
+		return &fx{CommonEvent: ed.NewCommonEvent(id, bb), dispatch: dispatch, finish: finish}
 	})
-	reg("FxId", nil, func(w *world, env *ed.Env, args []any) error {
-		w.add("id", args[0], env.ID)
-		return nil
+}
+
+// fxSim is a sim fixture: it quotes args[1] synchronously (no delay).
+type fxSim struct {
+	ed.SimEvent
+	finish func(ev *fxSim, d ed.Dispatcher, args []any) error
+}
+
+func (f *fxSim) Dispatch(_ ed.Dispatcher, args []any) (any, error) { return args[1], nil }
+
+func (f *fxSim) Finish(d ed.Dispatcher, args []any) error {
+	jitter()
+	return f.finish(f, d, args)
+}
+
+func fxSimType(finish func(ev *fxSim, d ed.Dispatcher, args []any) error) *ed.EventType {
+	return ed.NewEventType(func(id int, bb *ed.Blackboard) ed.Event {
+		return &fxSim{SimEvent: ed.NewSimEvent(id, bb), finish: finish}
 	})
-	reg("FxFail", func(w *world, env *ed.Env, args []any) error {
-		w.add("dispatch", args[0])
+}
+
+type FxRec struct{ ed.RecordingEventBase }
+
+func (*FxRec) Dispatch(_ ed.Dispatcher, args []any) (any, error) { return args[1], nil }
+func (e *FxRec) RunOutcome(_ ed.Dispatcher, args []any) (any, error) {
+	jitter()
+	e.SetWake(args[3].(bool))
+	if len(args) > 4 && args[4] != nil {
+		e.SetActualDuration(args[4].(float64))
+	}
+	return args[2], nil
+}
+
+type FxRecPing struct{ ed.RecordingEventBase }
+
+func (*FxRecPing) Dispatch(ed.Dispatcher, []any) (any, error) { return 1.0, nil }
+func (*FxRecPing) RunOutcome(ed.Dispatcher, []any) (any, error) {
+	jitter()
+	return "PONG", nil
+}
+
+type FxRecFail struct{ ed.RecordingEventBase }
+
+func (*FxRecFail) Dispatch(_ ed.Dispatcher, args []any) (any, error) { return args[1], nil }
+func (*FxRecFail) RunOutcome(ed.Dispatcher, []any) (any, error) {
+	jitter()
+	return nil, errors.New("FxRecFail: run_outcome error (expected)")
+}
+
+type FxRecWall struct{ ed.RecordingEventBase }
+
+func (e *FxRecWall) RunOutcome(_ ed.Dispatcher, args []any) (any, error) {
+	jitter()
+	e.SetWake(args[2].(bool))
+	return args[1], nil
+}
+
+type FxRecWallWait struct{ ed.RecordingEventBase }
+
+func (e *FxRecWallWait) RunOutcome(_ ed.Dispatcher, args []any) (any, error) {
+	worldOf(e.Blackboard).add("dispatch", args[0])
+	e.WaitPreempt(0) // no timeout: ends only by cancel
+	jitter()
+	return "STOPPED", nil
+}
+
+func (e *FxRecWallWait) OnPreempt(ed.Dispatcher) map[string]any {
+	e.SetWake(false)
+	return map[string]any{"note": "stopped"}
+}
+
+func recType[T any, P interface {
+	*T
+	ed.Event
+}](set func(P, ed.RecordingEventBase)) *ed.EventType {
+	return ed.NewRecordingEventType(func(id int, bb *ed.Blackboard) ed.Event {
+		p := P(new(T))
+		set(p, ed.NewRecordingEventBase(id, bb))
+		return p
+	})
+}
+
+func newBlackboard() *ed.Blackboard {
+	bb := ed.NewBlackboard()
+	bb.Set("fx_world", &world{latches: map[string]chan struct{}{}})
+	traceD := func(ev *fx, _ ed.Dispatcher, args []any) error { ev.w().add("dispatch", args[0]); return nil }
+	traceF := func(ev *fx, _ ed.Dispatcher, args []any) error { ev.w().add("finish", args[0]); return nil }
+	bb.Set("FxLog", fxType(traceD, traceF))
+	bb.Set("FxThen", fxType(traceD, func(ev *fx, d ed.Dispatcher, args []any) error {
+		ev.w().add("finish", args[0])
+		return ed.Enqueue(d, items(args[1:])...)
+	}))
+	bb.Set("FxId", fxType(nil, func(ev *fx, _ ed.Dispatcher, args []any) error {
+		ev.w().add("id", args[0], ev.GetID())
+		return nil
+	}))
+	bb.Set("FxFail", fxType(func(ev *fx, _ ed.Dispatcher, args []any) error {
+		ev.w().add("dispatch", args[0])
 		return errors.New("FxFail: dispatch error (expected)")
-	}, traceFinish)
-	reg("FxLatch", func(w *world, env *ed.Env, args []any) error {
-		w.add("dispatch", args[0])
-		<-w.latch(fmt.Sprint(args[1]))
+	}, traceF))
+	bb.Set("FxLatch", fxType(func(ev *fx, _ ed.Dispatcher, args []any) error {
+		ev.w().add("dispatch", args[0])
+		<-ev.w().latch(fmt.Sprint(args[1]))
 		return nil
-	}, traceFinish)
-	reg("FxSwitchOff", func(w *world, env *ed.Env, args []any) error {
-		w.add("dispatch", args[0])
-		env.Dispatcher.SetSwitch(false)
+	}, traceF))
+	bb.Set("FxSwitchOff", fxType(func(ev *fx, d ed.Dispatcher, args []any) error {
+		ev.w().add("dispatch", args[0])
+		d.Core().SetSwitch(false)
 		return nil
-	}, traceFinish)
-	reg("FxFinishFail", traceDispatch, func(w *world, env *ed.Env, args []any) error {
-		env.Enqueue(items(args[1:])...)
-		w.add("finish", args[0])
+	}, traceF))
+	bb.Set("FxFinishFail", fxType(traceD, func(ev *fx, d ed.Dispatcher, args []any) error {
+		_ = ed.Enqueue(d, items(args[1:])...)
+		ev.w().add("finish", args[0])
 		return errors.New("FxFinishFail: finish error (expected)")
-	})
+	}))
+	bb.Set("FxSim", fxSimType(func(ev *fxSim, d ed.Dispatcher, args []any) error {
+		worldOf(ev.Blackboard).add("finish", args[0], now(d))
+		return ed.Enqueue(d, items(args[2:])...)
+	}))
+	bb.Set("FxSimCancel", fxSimType(func(ev *fxSim, d ed.Dispatcher, args []any) error {
+		worldOf(ev.Blackboard).add("finish", args[0], now(d))
+		d.(ed.SimHooks).Cancel(int(args[2].(float64)))
+		return nil
+	}))
+	bb.Set("FxSimFinishFail", fxSimType(func(ev *fxSim, d ed.Dispatcher, args []any) error {
+		worldOf(ev.Blackboard).add("finish", args[0], now(d))
+		return errors.New("FxSimFinishFail: finish error (expected)")
+	}))
+	bb.Set("FxRec", recType(func(p *FxRec, b ed.RecordingEventBase) { p.RecordingEventBase = b }))
+	bb.Set("FxRecPing", recType(func(p *FxRecPing, b ed.RecordingEventBase) { p.RecordingEventBase = b }))
+	bb.Set("FxRecFail", recType(func(p *FxRecFail, b ed.RecordingEventBase) { p.RecordingEventBase = b }))
+	bb.Set("FxRecWall", recType(func(p *FxRecWall, b ed.RecordingEventBase) { p.RecordingEventBase = b }))
+	bb.Set("FxRecWallWait", recType(func(p *FxRecWallWait, b ed.RecordingEventBase) { p.RecordingEventBase = b }))
+	bb.Set("CSWait", ed.CSWaitType)
+	bb.Set("CSRelease", ed.CSReleaseType)
+	return bb
+}
+
+// ---------------------------------------------------------------------
+// branches of trunk levels (fixtures.md#branches)
+// ---------------------------------------------------------------------
+
+type queueGateOnce struct {
+	*ed.BlackboardQueueCVED
+	closedOnce bool
+}
+
+func (d *queueGateOnce) PriorCb(bb *ed.Blackboard) bool {
+	if !d.closedOnce {
+		d.closedOnce = true
+		return false
+	}
+	return d.BlackboardQueueCVED.PriorCb(bb)
+}
+
+func (d *queueGateOnce) PostCb(bb *ed.Blackboard) { worldOf(bb).add("post_cb") }
+
+func (d *queueGateOnce) AfterDrain(bb *ed.Blackboard, gateOpen bool) {
+	worldOf(bb).add("after_drain", gateOpen)
+}
+
+type queueRouted struct{ *ed.BlackboardQueueCVED }
+
+func (d *queueRouted) DoDispatch(bb *ed.Blackboard, item ed.Item) bool {
+	if len(item) > 0 && item[0] == "FxAlias" {
+		item = append(ed.Item{"FxLog"}, item[1:]...)
+	}
+	return d.BlackboardQueueCVED.DoDispatch(bb, item)
+}
+
+type csTraced struct{ *ed.CSBQCVED }
+
+func (d *csTraced) PriorCb(bb *ed.Blackboard) bool {
+	worldOf(bb).add("prior_cb")
+	return d.CSBQCVED.PriorCb(bb)
+}
+
+type simStepped struct{ *ed.SimClockCSBQCVED }
+
+func (d *simStepped) StepWorld(from, to float64) { worldOf(d.BB).add("step", from, to) }
+
+// trunk is what the harness drives: any queue level or below.
+type trunk interface {
+	ed.QueueHooks
+}
+
+func makeDispatch(kind string, bb *ed.Blackboard) (trunk, error) {
+	var d trunk
+	switch kind {
+	case "queue":
+		d = ed.NewBlackboardQueueCVED(bb, "fx")
+	case "cs":
+		d = ed.NewCSBQCVED(bb, "fx")
+	case "sim":
+		d = ed.NewSimClockCSBQCVED(bb, "fx")
+	case "sim-recording":
+		d = ed.NewSimClockRecordingDispatch(bb, "fx")
+	case "wall-recording":
+		d = ed.NewWallClockRecordingDispatch(bb, "fx")
+	case "queue-gate-once":
+		b := &queueGateOnce{BlackboardQueueCVED: ed.NewBlackboardQueueCVED(bb, "fx")}
+		b.Bind(b)
+		d = b
+	case "queue-routed":
+		b := &queueRouted{ed.NewBlackboardQueueCVED(bb, "fx")}
+		b.Bind(b)
+		d = b
+	case "cs-traced":
+		b := &csTraced{ed.NewCSBQCVED(bb, "fx")}
+		b.Bind(b)
+		d = b
+	case "sim-stepped":
+		b := &simStepped{ed.NewSimClockCSBQCVED(bb, "fx")}
+		b.Bind(b)
+		d = b
+	default:
+		return nil, fmt.Errorf("unknown dispatch %q", kind)
+	}
+	d.Core().Log = ed.DiscardLogger()
+	return d, nil
 }
 
 // ---------------------------------------------------------------------
@@ -273,70 +462,136 @@ func checkTrace(trace []any, exp map[string]any) error {
 	return nil
 }
 
+func checkRecords(records []ed.Record, exp map[string]any) error {
+	want, _ := exp["equals"].([]any)
+	if len(records) != len(want) {
+		return fmt.Errorf("%d records, want %d: %s", len(records), len(want), canon(records))
+	}
+	for i, w := range want {
+		r := records[i]
+		for k, v := range w.(map[string]any) {
+			switch k {
+			case "$present":
+				for _, f := range v.([]any) {
+					if _, ok := r[f.(string)]; !ok {
+						return fmt.Errorf("record %d lacks %v: %s", i, f, canon(r))
+					}
+				}
+			case "$absent":
+				for _, f := range v.([]any) {
+					if _, ok := r[f.(string)]; ok {
+						return fmt.Errorf("record %d has %v: %s", i, f, canon(r))
+					}
+				}
+			default:
+				if canon(r[k]) != canon(v) {
+					return fmt.Errorf("record %d %s = %s, want %s: %s", i, k, canon(r[k]), canon(v), canon(r))
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // ---------------------------------------------------------------------
 // dispatch scenarios
 // ---------------------------------------------------------------------
 
 type scenario map[string]any
 
-type harness struct {
-	sc scenario
-	d  *ed.Dispatcher
-	w  *world
-}
-
-func newHarness(sc scenario) *harness {
-	w := &world{latches: map[string]chan struct{}{}}
-	var opts []ed.Option
-	opts = append(opts, ed.WithLogger(ed.DiscardLogger()))
-	if sc["dispatch"] == "cs" {
-		opts = append(opts, ed.WithCS())
-	}
-	d := ed.New("fx", opts...)
-	register(d, w)
-	return &harness{sc: sc, d: d, w: w}
-}
-
-func (h *harness) signature() string {
-	return fmt.Sprint(h.d.QueueLen(), len(h.w.snapshot()), h.d.Live())
-}
-
-func (h *harness) settle() error {
+func settleOn(signature func() string, queueLen func() int) error {
 	deadline := time.Now().Add(settleLimit)
 	last, stable := "", 0
 	for time.Now().Before(deadline) {
-		sig := h.signature()
+		sig := signature()
 		if sig == last {
 			stable++
 		} else {
 			stable = 0
 		}
 		last = sig
-		if stable >= settlePolls && h.d.QueueLen() == 0 {
+		if stable >= settlePolls && queueLen() == 0 {
 			return nil
 		}
 		time.Sleep(pollEvery)
 	}
-	return fmt.Errorf("did not settle: queue, trace, live = %s", last)
+	return fmt.Errorf("did not settle: queue, trace, records, live, scheduled = %s", last)
+}
+
+type harness struct {
+	sc scenario
+	bb *ed.Blackboard
+	d  trunk
+	w  *world
+}
+
+func newHarness(sc scenario) (*harness, error) {
+	bb := newBlackboard()
+	d, err := makeDispatch(sc["dispatch"].(string), bb)
+	if err != nil {
+		return nil, err
+	}
+	return &harness{sc: sc, bb: bb, d: d, w: worldOf(bb)}, nil
+}
+
+func (h *harness) records() []ed.Record {
+	if l, ok := h.bb.MustGet(ed.RecordingsKey).(*ed.RecordingLog); ok {
+		return l.Snapshot()
+	}
+	return nil
+}
+
+func (h *harness) scheduled() int {
+	if s, ok := h.d.(ed.SimHooks); ok {
+		return s.SimLevel().ScheduledEvents()
+	}
+	return 0
+}
+
+func (h *harness) signature() string {
+	q := h.d.QueueLevel()
+	return fmt.Sprint(q.QueueLen(), len(h.w.snapshot()), len(h.records()), q.LiveEvents(), h.scheduled())
+}
+
+func (h *harness) clear(key string) {
+	if cs, ok := h.d.(interface {
+		ClearCSWaits(*ed.Blackboard, string)
+	}); ok {
+		cs.ClearCSWaits(h.bb, key)
+	}
+}
+
+func (h *harness) cancel(id int) {
+	if c, ok := h.d.(interface{ Cancel(int) bool }); ok {
+		c.Cancel(id)
+	}
 }
 
 func (h *harness) step(st map[string]any) error {
 	jitter()
+	q := h.d.QueueLevel()
 	switch op := st["op"]; op {
 	case "inject":
-		h.d.Enqueue(items(st["items"].([]any))...)
+		q.Enqueue(items(st["items"].([]any))...)
 	case "settle":
-		return h.settle()
+		return settleOn(h.signature, q.QueueLen)
 	case "release_latch":
 		h.w.open(fmt.Sprint(st["key"]))
 	case "switch":
-		h.d.SetSwitch(st["on"].(bool))
+		q.SetSwitch(st["on"].(bool))
 	case "clear_cs_waits":
 		key, _ := st["key"].(string)
-		h.d.ClearCSWaits(key)
+		h.clear(key)
+	case "cancel":
+		h.cancel(int(st["event_id"].(float64)))
 	case "expect":
 		if exp, ok := st["trace"].(map[string]any); ok {
-			return checkTrace(h.w.snapshot(), exp)
+			if err := checkTrace(h.w.snapshot(), exp); err != nil {
+				return err
+			}
+		}
+		if exp, ok := st["records"].(map[string]any); ok {
+			return checkRecords(h.records(), exp)
 		}
 	default:
 		return fmt.Errorf("unknown op %v", op)
@@ -345,16 +600,22 @@ func (h *harness) step(st map[string]any) error {
 }
 
 func (h *harness) run() (err error) {
-	go h.d.Run()
+	q := h.d.QueueLevel()
+	q.Start()
 	defer func() {
 		h.w.openAll()
-		h.d.ClearCSWaits("")
-		h.d.Stop()
+		h.clear("")
+		if wall, ok := h.d.(*ed.WallClockRecordingDispatch); ok {
+			for _, id := range wall.RunningRecordings() {
+				wall.Cancel(id)
+			}
+		}
+		q.Stop()
 		select {
-		case <-h.d.Done():
+		case <-q.Done():
 		case <-time.After(2 * time.Second):
 			if err == nil {
-				err = errors.New("dispatcher did not stop")
+				err = errors.New("dispatch did not stop")
 			}
 		}
 	}()
@@ -364,6 +625,66 @@ func (h *harness) run() (err error) {
 		}
 	}
 	return nil
+}
+
+// coreHarness: an EventDispatch with no queue; dispatch_direct calls its
+// Dispatch with a constructed event (trunk.md#eventdispatch).
+type coreHarness struct {
+	sc scenario
+	bb *ed.Blackboard
+	d  *ed.EventDispatch
+	w  *world
+}
+
+func (c *coreHarness) run() error {
+	defer c.w.openAll()
+	sig := func() string { return fmt.Sprint(0, len(c.w.snapshot()), 0, c.d.LiveEvents(), 0) }
+	for _, raw := range c.sc["steps"].([]any) {
+		st := raw.(map[string]any)
+		jitter()
+		switch op := st["op"]; op {
+		case "dispatch_direct":
+			it := st["item"].([]any)
+			t := c.bb.MustGet(it[0].(string)).(*ed.EventType)
+			ds, err := ed.DefaultDeserialize(c.d, c.bb, it[1:])
+			if t.Deserialize != nil {
+				ds, err = t.Deserialize(c.d, c.bb, it[1:])
+			}
+			if err != nil {
+				return err
+			}
+			_ = c.d.Dispatch(t.New(ds.EventID, ds.Blackboard), ds.Args) // refused: the switch is off
+		case "settle":
+			if err := settleOn(sig, func() int { return 0 }); err != nil {
+				return err
+			}
+		case "switch":
+			c.d.SetSwitch(st["on"].(bool))
+		case "expect":
+			if exp, ok := st["trace"].(map[string]any); ok {
+				if err := checkTrace(c.w.snapshot(), exp); err != nil {
+					return err
+				}
+			}
+		default:
+			return fmt.Errorf("unknown op %v for core", op)
+		}
+	}
+	return nil
+}
+
+func runDispatch(sc scenario) error {
+	if sc["dispatch"] == "core" {
+		bb := newBlackboard()
+		d := ed.NewEventDispatch(bb, "fx_dispatch")
+		d.Log = ed.DiscardLogger()
+		return (&coreHarness{sc: sc, bb: bb, d: d, w: worldOf(bb)}).run()
+	}
+	h, err := newHarness(sc)
+	if err != nil {
+		return err
+	}
+	return h.run()
 }
 
 // ---------------------------------------------------------------------
@@ -506,7 +827,7 @@ func runOne(sc scenario) error {
 	if sc["unit"] == "composite_semaphore" {
 		return newCSHarness(sc).run()
 	}
-	return newHarness(sc).run()
+	return runDispatch(sc)
 }
 
 func TestConformance(t *testing.T) {

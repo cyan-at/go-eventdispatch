@@ -45,3 +45,22 @@ func (b *Blackboard) Update(key string, fn func(old any, ok bool) any) {
 	old, ok := b.data[key]
 	b.data[key] = fn(old, ok)
 }
+
+// GetOrSet returns key's value, first setting it to create() if it is
+// unset, atomically.
+func (b *Blackboard) GetOrSet(key string, create func() any) any {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if v, ok := b.data[key]; ok {
+		return v
+	}
+	v := create()
+	b.data[key] = v
+	return v
+}
+
+// MustGet returns key's value, or nil if it is unset.
+func (b *Blackboard) MustGet(key string) any {
+	v, _ := b.Get(key)
+	return v
+}
