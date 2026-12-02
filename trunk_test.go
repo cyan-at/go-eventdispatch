@@ -326,8 +326,20 @@ func simType(log *logT) *ed.EventType {
 	})
 }
 
+// quiet waits for nothing queued, scheduled or live, held for 20 polls in
+// a row: between taking an item off the queue and scheduling it, all
+// three read zero for a moment, so one reading is not enough.
 func quiet(t *testing.T, d *ed.SimClockCSBQCVED) {
-	until(t, func() bool { return d.QueueLen() == 0 && d.ScheduledEvents() == 0 && d.LiveEvents() == 0 })
+	t.Helper()
+	stable := 0
+	until(t, func() bool {
+		if d.QueueLen() == 0 && d.ScheduledEvents() == 0 && d.LiveEvents() == 0 {
+			stable++
+		} else {
+			stable = 0
+		}
+		return stable >= 20
+	})
 }
 
 func TestSimDeterministic(t *testing.T) {
