@@ -2,19 +2,25 @@
 // serialized queue item, dispatched on its own goroutine, and finished;
 // only an event's Finish decides what is dispatched next.
 //
-// It implements the eventdispatch specification v0.3, base profile
-// (core, queue, cs): https://github.com/cyan-at/eventdispatch-spec
+// It implements the eventdispatch specification v0.3.3 -- base, sim and
+// recording, on the trunk: https://github.com/pontlabsai/eventdispatch-spec
 //
-// The base profile is clockless: nothing happens because time passes,
-// only because an Event finished. There is no timer anywhere in this
-// package.
+// The trunk follows the reference, python-eventdispatch, level by level:
 //
-// A minimal program:
+//	EventDispatch
+//	└─ BlackboardQueueCVED
+//	   └─ CSBQCVED
+//	      ├─ SimClockCSBQCVED
+//	      │  └─ SimClockRecordingDispatch
+//	      └─ WallClockRecordingDispatch
 //
-//	d := eventdispatch.New("main", eventdispatch.WithCS())
-//	d.Register("Hello", func() eventdispatch.Event { return &Hello{} })
-//	go d.Run()
-//	d.Enqueue(eventdispatch.Item{"Hello", "world"})
+// Each level embeds the one above it. To branch, embed a level in a
+// struct, override the hooks you need, and call Bind with the outer
+// value so the level calls the overrides.
+//
+// The blackboard is the registry: event types are kept under their
+// names, and each dispatch keeps `<name>_queue`, `<name>_cv`,
+// `<name>_hb` and `<name>_dispatch` there.
 //
 // Queue items are []any of the form [name, arg1, arg2, ...], as they
 // arrive from JSON: numbers are float64, strings are strings.
